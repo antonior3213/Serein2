@@ -12,8 +12,12 @@ if [[ ! -x "$bundle/serein" ]]; then
 fi
 
 mkdir -p "$install_root" "$applications_dir"
+icon_dir="${HOME}/.local/share/icons/hicolor/256x256/apps"
+mkdir -p "$icon_dir"
+cp "$project_root/assets/branding/serein_icon_256.png" "$icon_dir/serein.png"
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t "${HOME}/.local/share/icons/hicolor" >/dev/null 2>&1 || true
 cp -a "$bundle/." "$install_root/"
-printf '[Desktop Entry]\nType=Application\nName=Serein\nComment=Gestor local de contraseñas\nExec="%s/serein"\nIcon=dialog-password\nTerminal=false\nCategories=Utility;Security;\nStartupNotify=true\n' \
+printf '[Desktop Entry]\nType=Application\nName=Serein\nComment=Gestor local de contraseñas\nExec="%s/serein"\nIcon=serein\nTerminal=false\nCategories=Utility;Security;\nStartupNotify=true\n' \
   "$install_root" > "$applications_dir/serein.desktop"
 chmod 644 "$applications_dir/serein.desktop"
 

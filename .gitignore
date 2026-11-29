@@ -25,3 +25,4 @@ android/local.properties
 /outputs/
 *.apk
 *.aab
+.venv/

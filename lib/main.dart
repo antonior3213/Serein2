@@ -779,11 +779,13 @@ class _WelcomeScreen extends StatelessWidget {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 1160),
                 child: Padding(
-                  padding: const EdgeInsets.all(32),
+                  padding: MediaQuery.sizeOf(context).width < 760
+                      ? const EdgeInsets.fromLTRB(16, 72, 16, 16)
+                      : const EdgeInsets.all(32),
                   child: LayoutBuilder(
                     builder: (context, constraints) {
                       final compact = constraints.maxWidth < 760;
-                      return Flex(
+                      final welcomeLayout = Flex(
                         direction: compact ? Axis.vertical : Axis.horizontal,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
@@ -882,6 +884,16 @@ class _WelcomeScreen extends StatelessWidget {
                           ),
                         ],
                       );
+                      return compact
+                          ? SingleChildScrollView(
+                              child: SizedBox(
+                                height: constraints.maxHeight < 820
+                                    ? 820.0
+                                    : constraints.maxHeight,
+                                child: welcomeLayout,
+                              ),
+                            )
+                          : welcomeLayout;
                     },
                   ),
                 ),
@@ -1601,7 +1613,7 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
                                     style: Theme.of(context)
                                         .textTheme
                                         .headlineMedium
-                                        ?.copyWith(fontSize: 32),
+                                        ?.copyWith(fontSize: mobileLayout ? 28 : 32),
                                   ),
                                   const SizedBox(height: 5),
                                   Text(
@@ -1618,7 +1630,7 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
                                 ],
                               ),
                             ),
-                            IconButton.filledTonal(
+                            if (!mobileLayout) ...[IconButton.filledTonal(
                               tooltip: 'Cambiar tema',
                               onPressed: widget.onToggleTheme,
                               icon: Icon(
@@ -1669,6 +1681,50 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
                                 ),
                               ),
                             ],
+                            ],
+                            if (mobileLayout)
+                              PopupMenuButton<String>(
+                                tooltip: 'Más opciones',
+                                icon: const Icon(Icons.more_vert_rounded),
+                                onSelected: (value) {
+                                  switch (value) {
+                                    case 'theme':
+                                      widget.onToggleTheme();
+                                    case 'custom':
+                                      widget.onCustomize();
+                                    case 'fingerprint':
+                                      if (!_saving) {
+                                        if (widget.biometricEnabled) {
+                                          widget.onDisableBiometric();
+                                        } else {
+                                          widget.onEnableBiometric();
+                                        }
+                                      }
+                                    case 'autofill':
+                                      widget.onConfigureAutofill();
+                                  }
+                                },
+                                itemBuilder: (_) => [
+                                  const PopupMenuItem<String>(
+                                      value: 'theme', child: Text('Cambiar tema')),
+                                  const PopupMenuItem<String>(
+                                      value: 'custom', child: Text('Personalización')),
+                                  if (Platform.isAndroid &&
+                                      (widget.biometricAvailable ||
+                                          widget.biometricEnabled))
+                                    PopupMenuItem<String>(
+                                        value: 'fingerprint',
+                                        child: Text(widget.biometricEnabled
+                                            ? 'Desactivar huella'
+                                            : 'Activar huella')),
+                                  if (Platform.isAndroid)
+                                    PopupMenuItem<String>(
+                                        value: 'autofill',
+                                        child: Text(widget.autofillEnabled
+                                            ? 'Autocompletado activado'
+                                            : 'Activar autocompletado')),
+                                ],
+                              ),
                             const SizedBox(width: 8),
                             IconButton.filledTonal(
                               tooltip: 'Bloquear bóveda',

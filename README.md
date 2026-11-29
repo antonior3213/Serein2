@@ -119,3 +119,9 @@ La Fase 7 ya añade el autocompletado del navegador en Linux; lee `FASE_7.md`.
 - Campos secretos: sin autocorrección ni aprendizaje del teclado.
 - Copias de seguridad: se conservan solo las 10 más recientes.
 - Se eliminó `app-release.apk` del proyecto: compila el tuyo con `tool/build_android.sh`.
+
+## Cambios de la revisión 2
+
+- Logo definitivo como icono en Android, macOS y Linux (el instalador de Linux copia el icono y lo usa en el lanzador).
+- Móvil: la pantalla de bienvenida se desplaza y deja margen bajo los botones superiores; en la bóveda, las acciones secundarias pasan a un menú ⋮ para que el título no se recorte.
+- `SINCRONIZACION.md`: guía paso a paso para sincronizar PC y móvil con Syncthing.
