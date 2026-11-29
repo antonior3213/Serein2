@@ -1,0 +1,17 @@
+{
+  "manifest_version": 2,
+  "name": "Serein — autocompletado",
+  "version": "0.1.0",
+  "description": "Rellena formularios solo después de elegir una entrada en Serein.",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "browser_action": {
+    "default_title": "Rellenar con Serein",
+    "default_popup": "popup.html"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "serein-autofill@local.invalid",
+      "strict_min_version": "109.0"
+    }
+  }
+}

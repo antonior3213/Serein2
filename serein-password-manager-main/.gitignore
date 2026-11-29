@@ -1,0 +1,27 @@
+# KDBX files hold vault data and must never be committed.
+*.kdbx
+*.tmp-*
+*.backup-*
+*.jks
+*.keystore
+*.p12
+key.properties
+.env
+.env.*
+
+# Flutter and IDE-generated files.
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+android/local.properties
+.idea/
+*.iml
+.DS_Store
+
+# Local scratch files and deliverables.
+/work/
+/outputs/
+*.apk
+*.aab

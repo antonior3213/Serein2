@@ -1,0 +1,23 @@
+name: vault_phase0
+description: Offline personal password vault using the KeePass KDBX format.
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: '>=3.6.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  crypto: ^3.0.8
+  material_ui: ^1.1.0
+  tom_kpasslib: 1.1.2+tom.4
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/wordlists/eff_large_wordlist.txt

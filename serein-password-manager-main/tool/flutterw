@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -n "${FLUTTER_BIN:-}" && -x "$FLUTTER_BIN" ]]; then
+  exec "$FLUTTER_BIN" "$@"
+fi
+if command -v flutter >/dev/null 2>&1; then
+  exec flutter "$@"
+fi
+if [[ -x "$HOME/development/flutter/bin/flutter" ]]; then
+  exec "$HOME/development/flutter/bin/flutter" "$@"
+fi
+echo "No encuentro Flutter. Añádelo al PATH o define FLUTTER_BIN." >&2
+exit 127

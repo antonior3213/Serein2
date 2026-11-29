@@ -1,0 +1,124 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+
+enum AppThemeMode { system, light, dark }
+
+enum ButtonShape { soft, rounded, square }
+
+class AppCustomization {
+  const AppCustomization({
+    this.themeMode = AppThemeMode.system,
+    this.seedColor = 0xFF4E766F,
+    this.fontFamily = 'sans-serif',
+    this.buttonShape = ButtonShape.rounded,
+  });
+
+  static const defaults = AppCustomization();
+
+  final AppThemeMode themeMode;
+  final int seedColor;
+  final String fontFamily;
+  final ButtonShape buttonShape;
+
+  double get buttonRadius => switch (buttonShape) {
+        ButtonShape.soft => 8,
+        ButtonShape.rounded => 16,
+        ButtonShape.square => 3,
+      };
+
+  AppCustomization copyWith({
+    AppThemeMode? themeMode,
+    int? seedColor,
+    String? fontFamily,
+    ButtonShape? buttonShape,
+  }) =>
+      AppCustomization(
+        themeMode: themeMode ?? this.themeMode,
+        seedColor: seedColor ?? this.seedColor,
+        fontFamily: fontFamily ?? this.fontFamily,
+        buttonShape: buttonShape ?? this.buttonShape,
+      );
+
+  Map<String, Object> toJson() => {
+        'themeMode': themeMode.name,
+        'seedColor': seedColor,
+        'fontFamily': fontFamily,
+        'buttonShape': buttonShape.name,
+      };
+
+  factory AppCustomization.fromJson(Object? value) {
+    if (value is! Map<String, Object?>) return defaults;
+    return AppCustomization(
+      themeMode: AppThemeMode.values.firstWhere(
+        (mode) => mode.name == value['themeMode'],
+        orElse: () => defaults.themeMode,
+      ),
+      seedColor: value['seedColor'] is int
+          ? value['seedColor']! as int
+          : defaults.seedColor,
+      fontFamily: const {'sans-serif', 'serif', 'monospace'}
+              .contains(value['fontFamily'])
+          ? value['fontFamily']! as String
+          : defaults.fontFamily,
+      buttonShape: ButtonShape.values.firstWhere(
+        (shape) => shape.name == value['buttonShape'],
+        orElse: () => defaults.buttonShape,
+      ),
+    );
+  }
+}
+
+class AppCustomizationStore {
+  AppCustomizationStore._();
+
+  static const _channel = MethodChannel('serein/preferences');
+  static const _fileName = 'customization.json';
+
+  static Future<AppCustomization> load() async {
+    try {
+      final encoded = Platform.isAndroid
+          ? await _channel.invokeMethod<String>('loadCustomization')
+          : await _loadLinuxFile();
+      if (encoded == null || encoded.isEmpty) return AppCustomization.defaults;
+      return AppCustomization.fromJson(jsonDecode(encoded));
+    } on Object {
+      return AppCustomization.defaults;
+    }
+  }
+
+  static Future<void> save(AppCustomization settings) async {
+    final encoded = jsonEncode(settings.toJson());
+    if (Platform.isAndroid) {
+      final saved =
+          await _channel.invokeMethod<bool>('saveCustomization', encoded);
+      if (saved != true)
+        throw StateError('No se pudieron guardar los ajustes.');
+    } else if (Platform.isLinux) {
+      await _saveLinuxFile(encoded);
+    }
+  }
+
+  static Future<String?> _loadLinuxFile() async {
+    if (!Platform.isLinux) return null;
+    return _settingsFile().readAsString();
+  }
+
+  static Future<void> _saveLinuxFile(String encoded) async {
+    final file = _settingsFile();
+    await file.parent.create(recursive: true);
+    final temporary = File('${file.path}.tmp');
+    await temporary.writeAsString(encoded, flush: true);
+    await temporary.rename(file.path);
+  }
+
+  static File _settingsFile() {
+    final environment = Platform.environment;
+    final configHome = environment['XDG_CONFIG_HOME'];
+    final home = environment['HOME'] ?? Directory.current.path;
+    final base =
+        configHome == null || configHome.isEmpty ? '$home/.config' : configHome;
+    return File('$base/serein/$_fileName');
+  }
+}
