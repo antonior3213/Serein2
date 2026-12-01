@@ -15,9 +15,12 @@ dependencies:
   tom_kpasslib: 1.1.2+tom.4
 
 dev_dependencies:
+  flutter_test:
+    sdk: flutter
   flutter_lints: ^6.0.0
 
 flutter:
   uses-material-design: true
   assets:
+    - assets/branding/serein_icon_256.png
     - assets/wordlists/eff_large_wordlist.txt

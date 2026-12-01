@@ -8,6 +8,9 @@ class FileDialogs {
   static Future<String?> openVault() =>
       _channel.invokeMethod<String>('openVault');
 
+  static Future<bool> prepareVault(String path) async =>
+      await _channel.invokeMethod<bool>('prepareVault', {'path': path}) ?? false;
+
   static Future<String?> saveVault() => _channel.invokeMethod<String>(
         'saveVault',
         const {'suggestedName': 'mi-boveda.kdbx'},

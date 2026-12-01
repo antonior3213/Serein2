@@ -75,12 +75,13 @@ class AppCustomizationStore {
 
   static const _channel = MethodChannel('serein/preferences');
   static const _fileName = 'customization.json';
+  static Future<void> _pendingSave = Future.value();
 
   static Future<AppCustomization> load() async {
     try {
       final encoded = Platform.isAndroid
           ? await _channel.invokeMethod<String>('loadCustomization')
-          : await _loadLinuxFile();
+          : await _settingsFile().readAsString();
       if (encoded == null || encoded.isEmpty) return AppCustomization.defaults;
       return AppCustomization.fromJson(jsonDecode(encoded));
     } on Object {
@@ -88,27 +89,29 @@ class AppCustomizationStore {
     }
   }
 
-  static Future<void> save(AppCustomization settings) async {
+  static Future<void> save(AppCustomization settings) {
+    final result = _pendingSave.then((_) => _save(settings));
+    _pendingSave = result.catchError((Object _) {});
+    return result;
+  }
+
+  static Future<void> _save(AppCustomization settings) async {
     final encoded = jsonEncode(settings.toJson());
     if (Platform.isAndroid) {
       final saved =
           await _channel.invokeMethod<bool>('saveCustomization', encoded);
-      if (saved != true)
+      if (saved != true) {
         throw StateError('No se pudieron guardar los ajustes.');
-    } else if (Platform.isLinux) {
-      await _saveLinuxFile(encoded);
+      }
+    } else if (Platform.isLinux || Platform.isMacOS) {
+      await _saveFile(encoded);
     }
   }
 
-  static Future<String?> _loadLinuxFile() async {
-    if (!Platform.isLinux) return null;
-    return _settingsFile().readAsString();
-  }
-
-  static Future<void> _saveLinuxFile(String encoded) async {
+  static Future<void> _saveFile(String encoded) async {
     final file = _settingsFile();
     await file.parent.create(recursive: true);
-    final temporary = File('${file.path}.tmp');
+    final temporary = File('${file.path}.$pid.tmp');
     await temporary.writeAsString(encoded, flush: true);
     await temporary.rename(file.path);
   }
@@ -117,6 +120,7 @@ class AppCustomizationStore {
     final environment = Platform.environment;
     final configHome = environment['XDG_CONFIG_HOME'];
     final home = environment['HOME'] ?? Directory.current.path;
+    if (Platform.isMacOS) return File('$home/Library/Application Support/Serein/$_fileName');
     final base =
         configHome == null || configHome.isEmpty ? '$home/.config' : configHome;
     return File('$base/serein/$_fileName');

@@ -37,8 +37,8 @@ class AutofillBridge {
   }
 
   static Future<void> complete({
-    required String username,
-    required String password,
+    String? username,
+    String? password,
   }) =>
       _channel.invokeMethod<void>('complete', {
         'username': username,
@@ -54,8 +54,8 @@ class AutofillBridge {
   static Future<bool> openSettings() async =>
       await _channel.invokeMethod<bool>('openSettings') ?? false;
 
-  static void setRequestAvailableHandler(Future<void> Function() handler) {
-    _channel.setMethodCallHandler((call) async {
+  static void setRequestAvailableHandler(Future<void> Function()? handler) {
+    _channel.setMethodCallHandler(handler == null ? null : (call) async {
       if (call.method == 'requestAvailable') await handler();
     });
   }

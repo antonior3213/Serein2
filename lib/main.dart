@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/services.dart' show HapticFeedback;
+import 'package:flutter/services.dart' show HardwareKeyboard, KeyEvent, HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 import 'package:tom_kpasslib/tom_kpasslib.dart';
 
@@ -30,6 +30,7 @@ class SereinApp extends StatefulWidget {
 }
 
 class _SereinAppState extends State<SereinApp> {
+  final _dialogs = _DialogObserver();
   ThemeMode _themeMode = ThemeMode.system;
   AppCustomization _customization = AppCustomization.defaults;
 
@@ -71,13 +72,17 @@ class _SereinAppState extends State<SereinApp> {
     return MaterialApp(
       title: 'Serein',
       debugShowCheckedModeBanner: false,
+      navigatorObservers: [_dialogs],
       themeMode: _themeMode,
       theme: _buildTheme(Brightness.light),
       darkTheme: _buildTheme(Brightness.dark),
       home: VaultGate(
+        dismissDialogs: _dialogs.dismissAll,
         nativeMessagingSession: widget.nativeMessagingSession,
         onToggleTheme: () => setState(() {
-          final mode = _themeMode == ThemeMode.dark
+          final dark = _themeMode == ThemeMode.dark || _themeMode == ThemeMode.system &&
+              WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark;
+          final mode = dark
               ? AppThemeMode.light
               : AppThemeMode.dark;
           _customization = _customization.copyWith(themeMode: mode);
@@ -182,8 +187,31 @@ class _SereinAppState extends State<SereinApp> {
   }
 }
 
+// Removing a dialog completes its future and drops its overlay immediately.
+class _DialogObserver extends NavigatorObserver {
+  final _routes = <PopupRoute<dynamic>>[];
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is PopupRoute<dynamic>) _routes.add(route);
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) => _routes.remove(route);
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) => _routes.remove(route);
+
+  void dismissAll() {
+    for (final route in _routes.reversed.toList()) {
+      if (route.isActive) navigator?.removeRoute(route);
+    }
+  }
+}
+
 class VaultGate extends StatefulWidget {
   const VaultGate({
+    required this.dismissDialogs,
     this.nativeMessagingSession,
     required this.onToggleTheme,
     required this.themeMode,
@@ -191,6 +219,7 @@ class VaultGate extends StatefulWidget {
     super.key,
   });
 
+  final VoidCallback dismissDialogs;
   final NativeMessagingSession? nativeMessagingSession;
   final VoidCallback onToggleTheme;
   final ThemeMode themeMode;
@@ -212,6 +241,8 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
   AutofillRequest? _autofillRequest;
   bool _autofillHandling = false;
   bool _autofillPickerShown = false;
+  int _lockGeneration = 0;
+  bool _background = false;
 
   @override
   void initState() {
@@ -235,19 +266,22 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (Platform.isAndroid) AutofillBridge.setRequestAvailableHandler(null);
     _repository.close();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_repository.isOpen &&
-        (state == AppLifecycleState.hidden ||
-            state == AppLifecycleState.paused)) {
-      _closeVault();
+    if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {
+      if (!_background) {
+        _background = true;
+        _closeVault();
+      }
     }
-    if (state == AppLifecycleState.resumed && Platform.isAndroid) {
-      unawaited(_loadAutofillRequest());
+    if (state == AppLifecycleState.resumed) {
+      _background = false;
+      if (Platform.isAndroid) unawaited(_loadAutofillRequest());
     }
   }
 
@@ -282,10 +316,12 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
           });
         }
       }
+    } on VaultAlreadyExistsException {
+      if (mounted) _showMessage('Ya existe una bóveda con ese nombre. Elige otro archivo para crearla.');
     } on VaultExportException {
       if (mounted) {
         _showMessage(
-          'La bóveda quedó abierta en Serein, pero no se pudo actualizar el archivo elegido. Podrás reintentar al guardar.',
+          'Serein guardó una copia privada. Pulsa Reintentar para actualizar el documento elegido.',
         );
       }
     } on Object {
@@ -372,7 +408,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     if (!Platform.isAndroid || !mounted) return;
     try {
       final request = await AutofillBridge.getPendingRequest();
-      if (!mounted || request == null) return;
+      if (!mounted || _background || request == null) return;
       setState(() => _autofillRequest = request);
       if (!_autofillHandling) {
         _autofillHandling = true;
@@ -386,18 +422,18 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
   }
 
   Future<void> _unlockVaultForAutofill() async {
+    final generation = _lockGeneration;
     final request = _autofillRequest;
     if (!mounted || request == null) return;
     await _refreshBiometricState();
+    if (!mounted || generation != _lockGeneration) return;
     if (_repository.isOpen) {
       await _showAutofillChooser();
       return;
     }
 
     final lastPath = request.lastVaultPath;
-    if (lastPath == null ||
-        lastPath.isEmpty ||
-        !await File(lastPath).exists()) {
+    if (lastPath == null || lastPath.isEmpty) {
       _showMessage('Abre tu bóveda para elegir una credencial de Serein.');
       _autofillHandling = false;
       return;
@@ -408,6 +444,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     if (_biometricEnabled) {
       try {
         final credential = await VaultSecurity.unlockWithBiometric();
+        if (!mounted || generation != _lockGeneration) return;
         await _repository.open(
           path: credential['vaultPath']!,
           password: credential['masterPassword']!,
@@ -417,7 +454,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
         // The user can always fall back to the master password below.
       }
     }
-    if (!opened && mounted) {
+    if (!opened && mounted && generation == _lockGeneration) {
       final password = await showDialog<String>(
         context: context,
         barrierDismissible: false,
@@ -434,7 +471,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     }
     if (!mounted) return;
     setState(() => _busy = false);
-    if (opened) {
+    if (opened && _repository.isOpen && generation == _lockGeneration) {
       setState(() {});
       await _showAutofillChooser();
     } else {
@@ -453,13 +490,14 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     _autofillPickerShown = true;
     final matchingEntries = _repository.entries.where((entry) {
       final tags = _repository.field(entry, 'Tags');
-      final packageTag = 'app:${request.targetPackage}'.toLowerCase();
+      final packageTag = 'app:${request.targetPackage}';
       final hasPackageMatch = request.targetPackage.isNotEmpty &&
           tags
               .split(RegExp(r'[,;\s]+'))
-              .any((tag) => tag.trim().toLowerCase() == packageTag);
+              .any((tag) => tag.trim() == packageTag);
       final webHost = _normalizeHost(request.targetDomain);
-      if (webHost.isEmpty) return hasPackageMatch;
+      if (request.targetDomain.isEmpty) return hasPackageMatch;
+      if (webHost.isEmpty) return false;
       final entryHost = _normalizeHost(_repository.field(entry, 'URL'));
       return entryHost == webHost;
     }).toList(growable: false);
@@ -478,17 +516,19 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     );
     _autofillPickerShown = false;
     if (!mounted) return;
-    if (selection == null) {
+    _autofillRequest = null;
+    _autofillHandling = false;
+    if (selection == null || !_repository.isOpen) {
       await AutofillBridge.cancel();
       return;
     }
 
-    final username = selection.generatedPassword
-        ? ''
+    final username = selection.generatedPassword || !request.hasUsernameField
+        ? null
         : _repository.field(selection.entry!, 'UserName');
     final password = selection.generatedPassword
         ? PasswordGenerator.randomPassword(length: 24)
-        : _repository.field(selection.entry!, 'Password');
+        : request.hasPasswordField ? _repository.field(selection.entry!, 'Password') : null;
     try {
       await AutofillBridge.complete(username: username, password: password);
       _autofillRequest = null;
@@ -524,7 +564,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     );
     _autofillPickerShown = false;
     if (!mounted) return;
-    if (selection == null) {
+    if (selection == null || !_repository.isOpen) {
       await session.cancel();
       return;
     }
@@ -583,9 +623,9 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     final parsed = Uri.tryParse(
       value.contains('://') ? value : 'https://$value',
     );
-    var host = (parsed?.host ?? '').toLowerCase();
-    if (host.startsWith('www.')) host = host.substring(4);
-    return host;
+    if (parsed == null || !(parsed.isScheme('https') || parsed.isScheme('http')) ||
+        parsed.userInfo.isNotEmpty) return '';
+    return parsed.host.toLowerCase();
   }
 
   Future<void> _enableBiometricUnlock() async {
@@ -656,8 +696,10 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
   Future<void> _unlockWithBiometric() async {
     if (!Platform.isAndroid || _busy || !_biometricEnabled) return;
     setState(() => _busy = true);
+    final generation = _lockGeneration;
     try {
       final credential = await VaultSecurity.unlockWithBiometric();
+      if (!mounted || generation != _lockGeneration) return;
       await _repository.open(
         path: credential['vaultPath']!,
         password: credential['masterPassword']!,
@@ -677,12 +719,17 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
   }
 
   void _closeVault() {
-    ClipboardGuard.instance.clearIfCurrent();
+    _lockGeneration++;
+    widget.dismissDialogs();
+    unawaited(ClipboardGuard.instance.clearIfCurrent());
     _repository.close();
+    _autofillHandling = false;
+    _busy = false;
     if (mounted) setState(() {});
   }
 
   void _showMessage(String message) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
@@ -746,284 +793,75 @@ class _WelcomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     return Scaffold(
+      appBar: AppBar(
+        title: const Text('Serein'),
+        actions: [
+          IconButton(
+            tooltip: 'Personalización',
+            onPressed: onCustomize,
+            icon: const Icon(Icons.palette_outlined),
+          ),
+          IconButton(
+            tooltip: 'Cambiar tema',
+            onPressed: onToggleTheme,
+            icon: Icon(theme.brightness == Brightness.dark
+                ? Icons.light_mode_outlined : Icons.dark_mode_outlined),
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
       body: SafeArea(
-        child: Stack(
-          children: [
-            Positioned(
-              top: 24,
-              right: 28,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton.filledTonal(
-                    tooltip: 'Personalización',
-                    onPressed: onCustomize,
-                    icon: const Icon(Icons.palette_outlined),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filledTonal(
-                    tooltip: 'Cambiar tema',
-                    onPressed: onToggleTheme,
-                    icon: Icon(
-                      themeMode == ThemeMode.dark
-                          ? Icons.light_mode_rounded
-                          : Icons.dark_mode_rounded,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 1160),
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: Card(
+                clipBehavior: Clip.antiAlias,
                 child: Padding(
-                  padding: MediaQuery.sizeOf(context).width < 760
-                      ? const EdgeInsets.fromLTRB(16, 72, 16, 16)
-                      : const EdgeInsets.all(32),
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final compact = constraints.maxWidth < 760;
-                      final welcomeLayout = Flex(
-                        direction: compact ? Axis.vertical : Axis.horizontal,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(
-                            flex: compact ? 4 : 6,
-                            child: _WelcomeArtwork(compact: compact),
-                          ),
-                          SizedBox(
-                            width: compact ? 0 : 36,
-                            height: compact ? 24 : 0,
-                          ),
-                          Expanded(
-                            flex: compact ? 5 : 5,
-                            child: Center(
-                              child: ConstrainedBox(
-                                constraints:
-                                    const BoxConstraints(maxWidth: 430),
-                                child: Card(
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(30),
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: [
-                                        Text(
-                                          'Empieza con calma',
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .headlineMedium,
-                                        ),
-                                        const SizedBox(height: 10),
-                                        Text(
-                                          'Crea una bóveda nueva o abre tu archivo KeePass.',
-                                          style: TextStyle(
-                                            color: scheme.onSurfaceVariant,
-                                            height: 1.45,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 28),
-                                        FilledButton.icon(
-                                          onPressed: busy ? null : onCreate,
-                                          icon: const Icon(Icons.add_rounded),
-                                          label: const Text('Crear una bóveda'),
-                                        ),
-                                        const SizedBox(height: 12),
-                                        OutlinedButton.icon(
-                                          onPressed: busy ? null : onOpen,
-                                          icon: const Icon(
-                                            Icons.folder_open_rounded,
-                                          ),
-                                          label: const Text('Abrir una bóveda'),
-                                        ),
-                                        if (biometricEnabled) ...[
-                                          const SizedBox(height: 12),
-                                          OutlinedButton.icon(
-                                            onPressed:
-                                                busy ? null : onBiometricUnlock,
-                                            icon: const Icon(
-                                                Icons.fingerprint_rounded),
-                                            label: const Text(
-                                                'Desbloquear con huella'),
-                                          ),
-                                        ],
-                                        if (busy) ...[
-                                          const SizedBox(height: 22),
-                                          const LinearProgressIndicator(),
-                                        ],
-                                        const SizedBox(height: 24),
-                                        Row(
-                                          children: [
-                                            Icon(
-                                              Icons.offline_bolt_outlined,
-                                              size: 18,
-                                              color: scheme.primary,
-                                            ),
-                                            const SizedBox(width: 8),
-                                            Text(
-                                              'Tus datos permanecen en tu dispositivo',
-                                              style: Theme.of(context)
-                                                  .textTheme
-                                                  .labelMedium
-                                                  ?.copyWith(
-                                                    color:
-                                                        scheme.onSurfaceVariant,
-                                                  ),
-                                            ),
-                                          ],
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      );
-                      return compact
-                          ? SingleChildScrollView(
-                              child: SizedBox(
-                                height: constraints.maxHeight < 820
-                                    ? 820.0
-                                    : constraints.maxHeight,
-                                child: welcomeLayout,
-                              ),
-                            )
-                          : welcomeLayout;
-                    },
+                  padding: const EdgeInsets.all(28),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(16),
+                          child: Image.asset('assets/branding/serein_icon_256.png',
+                              width: 64, height: 64, excludeFromSemantics: true),
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      Text('Tu bóveda', style: theme.textTheme.headlineMedium),
+                      const SizedBox(height: 8),
+                      Text('Abre tu archivo KeePass (.kdbx) o crea uno para guardar tus contraseñas en este dispositivo.',
+                          style: theme.textTheme.bodyLarge?.copyWith(color: scheme.onSurfaceVariant)),
+                      const SizedBox(height: 24),
+                      if (biometricEnabled) ...[
+                        FilledButton.icon(onPressed: busy ? null : onBiometricUnlock,
+                            icon: const Icon(Icons.fingerprint_rounded), label: const Text('Desbloquear con huella')),
+                        const SizedBox(height: 10),
+                      ],
+                      FilledButton.tonalIcon(onPressed: busy ? null : onOpen,
+                          icon: const Icon(Icons.folder_open_rounded), label: const Text('Abrir una bóveda')),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(onPressed: busy ? null : onCreate,
+                          icon: const Icon(Icons.add_rounded), label: const Text('Crear una bóveda')),
+                      if (busy) ...[
+                        const SizedBox(height: 16),
+                        const LinearProgressIndicator(semanticsLabel: 'Abriendo la bóveda'),
+                      ],
+                    ],
                   ),
                 ),
               ),
             ),
-          ],
+          ),
         ),
-      ),
-    );
-  }
-}
-
-class _WelcomeArtwork extends StatelessWidget {
-  const _WelcomeArtwork({required this.compact});
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      clipBehavior: Clip.antiAlias,
-      padding: EdgeInsets.all(compact ? 26 : 44),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(32),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            scheme.primary.withValues(alpha: .95),
-            const Color(0xFF243F3C),
-          ],
-        ),
-      ),
-      child: Stack(
-        children: [
-          Positioned(
-            right: -50,
-            top: -50,
-            child: Container(
-              width: compact ? 170 : 300,
-              height: compact ? 170 : 300,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white.withValues(alpha: .12)),
-              ),
-            ),
-          ),
-          Positioned(
-            right: 10,
-            top: 10,
-            child: Container(
-              width: compact ? 120 : 210,
-              height: compact ? 120 : 210,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white.withValues(alpha: .10)),
-              ),
-            ),
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 46,
-                    height: 46,
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: .14),
-                      borderRadius: BorderRadius.circular(15),
-                    ),
-                    child: const Icon(
-                      Icons.shield_moon_outlined,
-                      color: Colors.white,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  const Text(
-                    'SEREIN',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                      letterSpacing: 3.2,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 28),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Un lugar sereno\npara tus claves.',
-                    style: Theme.of(context).textTheme.displaySmall?.copyWith(
-                          color: Colors.white,
-                          fontSize: compact ? 34 : 48,
-                        ),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Simple por fuera. Bajo tu control por dentro.',
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: .76),
-                      fontSize: 15,
-                      height: 1.5,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 22),
-              Row(
-                children: [
-                  const Icon(Icons.lock_outline_rounded,
-                      color: Colors.white70, size: 17),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Archivo KeePass · uso local',
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: .74),
-                      fontSize: 12,
-                      letterSpacing: .2,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ],
       ),
     );
   }
@@ -1230,6 +1068,8 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
   void initState() {
     super.initState();
     final entries = widget.repository.entries;
+    WidgetsBinding.instance.pointerRouter.addGlobalRoute(_onPointer);
+    HardwareKeyboard.instance.addHandler(_onKey);
     _selected = entries.isEmpty ? null : entries.first;
     _resetActivityTimer();
     _refreshConflicts();
@@ -1241,6 +1081,8 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.pointerRouter.removeGlobalRoute(_onPointer);
+    HardwareKeyboard.instance.removeHandler(_onKey);
     _activityTimer?.cancel();
     _conflictCheckTimer?.cancel();
     _search.dispose();
@@ -1252,6 +1094,18 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
     _activityTimer = Timer(const Duration(minutes: 5), () {
       if (mounted) widget.onLock();
     });
+  }
+
+  void _onPointer(PointerEvent event) {
+    if (event is PointerDownEvent || event is PointerSignalEvent ||
+        event is PointerMoveEvent && event.down) {
+      _resetActivityTimer();
+    }
+  }
+
+  bool _onKey(KeyEvent event) {
+    _resetActivityTimer();
+    return false;
   }
 
   Future<void> _refreshConflicts() async {
@@ -1279,7 +1133,7 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
   }
 
   Future<void> _reviewSyncConflicts() async {
-    if (_reviewingConflicts || _conflictPaths.isEmpty) return;
+    if (_saving || _reviewingConflicts || _conflictPaths.isEmpty) return;
     setState(() => _reviewingConflicts = true);
     try {
       for (final conflictPath in List<String>.of(_conflictPaths)) {
@@ -1326,7 +1180,7 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
 
         try {
           final result = await widget.repository.mergeConflict(
-            conflictPath: conflictPath,
+            preview: preview,
             password: password,
           );
           await _refreshConflicts();
@@ -1345,7 +1199,7 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
           _showWorkspaceMessage(
             'El archivo cambió durante la revisión. No se sobrescribió; vuelve a abrir la bóveda y revisa la copia otra vez.',
           );
-          widget.onLock();
+          if (mounted) widget.onLock();
           return;
         } on Object {
           _showWorkspaceMessage(
@@ -1360,6 +1214,7 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
   }
 
   void _showWorkspaceMessage(String message) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(message)));
@@ -1396,7 +1251,7 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
     );
     if (draft == null || !mounted) return;
     await _performSave(() async {
-      await widget.repository.putEntry(
+      final saved = await widget.repository.putEntry(
         existing: entry,
         title: draft.title,
         username: draft.username,
@@ -1407,7 +1262,7 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
         favorite: draft.favorite,
       );
       if (!mounted) return;
-      setState(() => _selected = entry ?? widget.repository.entries.first);
+      setState(() => _selected = saved);
     });
   }
 
@@ -1420,6 +1275,7 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
     if (!confirmed || !mounted) return;
     await _performSave(() async {
       await widget.repository.moveToRecycleBin(entry);
+      if (!mounted) return;
       setState(() {
         _selected = _visibleEntries.isEmpty ? null : _visibleEntries.first;
       });
@@ -1428,9 +1284,10 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
 
   Future<void> _restoreEntry(KdbxEntry entry) async {
     await _performSave(() async {
-      await widget.repository.restore(entry);
+      final restored = await widget.repository.restore(entry);
+      if (!mounted) return;
       setState(() {
-        _selected = entry;
+        _selected = restored;
         _section = _VaultSection.all;
       });
     });
@@ -1445,6 +1302,7 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
     if (!confirmed || !mounted) return;
     await _performSave(() async {
       await widget.repository.permanentlyDelete(entry);
+      if (!mounted) return;
       setState(() => _selected = null);
     });
   }
@@ -1475,6 +1333,7 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
   }
 
   Future<void> _performSave(Future<void> Function() action) async {
+    if (_saving || _reviewingConflicts) return;
     setState(() => _saving = true);
     try {
       await action();
@@ -1525,6 +1384,8 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
   }
 
   Future<void> _retryExternalExport() async {
+    if (_saving) return;
+    setState(() => _saving = true);
     try {
       await widget.repository.retryExternalExport();
       if (mounted) _showWorkspaceMessage('Archivo actualizado.');
@@ -1534,6 +1395,8 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
           'No se pudo actualizar el archivo. Comprueba el acceso y vuelve a intentarlo.',
         );
       }
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -1546,14 +1409,7 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
     final mobileLayout = width < 600;
     final showDetails = width >= 1000;
 
-    return Listener(
-      onPointerDown: (_) => _resetActivityTimer(),
-      child: Focus(
-        onKeyEvent: (_, __) {
-          _resetActivityTimer();
-          return KeyEventResult.ignored;
-        },
-        child: Scaffold(
+    return Scaffold(
           bottomNavigationBar: mobileLayout
               ? _VaultBottomNavigation(
                   section: _section,
@@ -1741,6 +1597,12 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
                             onReview: _reviewSyncConflicts,
                           ),
                         ],
+                        if (widget.repository.exportPending)
+                          Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
+                            const Text('Copia privada pendiente de exportar.'),
+                            TextButton(onPressed: _saving ? null : _retryExternalExport,
+                                child: const Text('Reintentar')),
+                          ]),
                         const SizedBox(height: 24),
                         Row(
                           children: [
@@ -1776,6 +1638,7 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
                                 flex: showDetails ? 5 : 1,
                                 child: _EntryList(
                                   entries: entries,
+                                  searching: _search.text.trim().isNotEmpty,
                                   repository: widget.repository,
                                   selected: selected,
                                   section: _section,
@@ -1822,8 +1685,6 @@ class _VaultWorkspaceState extends State<VaultWorkspace> {
               ],
             ),
           ),
-        ),
-      ),
     );
   }
 
@@ -2014,7 +1875,7 @@ class _ConflictMergeDialog extends StatelessWidget {
         ConflictEntryChangeKind.localNewer =>
           'La bóveda actual es más reciente',
         ConflictEntryChangeKind.sameTimeConflict =>
-          'Fechas iguales; se conservan ambas versiones en el historial',
+          'Se conserva la versión actual. La otra queda en la copia archivada.',
         ConflictEntryChangeKind.remoteDeletion =>
           'La eliminación de la copia es más reciente',
         ConflictEntryChangeKind.restoredAfterLocalDelete =>
@@ -2200,6 +2061,7 @@ class _SideRail extends StatelessWidget {
 class _EntryList extends StatelessWidget {
   const _EntryList({
     required this.entries,
+    required this.searching,
     required this.repository,
     required this.selected,
     required this.section,
@@ -2207,6 +2069,7 @@ class _EntryList extends StatelessWidget {
   });
 
   final List<KdbxEntry> entries;
+  final bool searching;
   final VaultRepository repository;
   final KdbxEntry? selected;
   final _VaultSection section;
@@ -2215,7 +2078,7 @@ class _EntryList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (entries.isEmpty) {
-      return _EmptyList(section: section);
+      return _EmptyList(section: section, searching: searching);
     }
     return ListView.separated(
       padding: const EdgeInsets.only(bottom: 88),
@@ -2367,7 +2230,7 @@ class _EntryDetailsState extends State<_EntryDetails> {
               ),
               const SizedBox(height: 14),
               Text(
-                'Tu espacio, a tu ritmo',
+                'Detalles de la entrada',
                 style: Theme.of(context).textTheme.titleLarge,
               ),
               const SizedBox(height: 6),
@@ -2392,7 +2255,7 @@ class _EntryDetailsState extends State<_EntryDetails> {
         .toList();
 
     return Card(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(26),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2552,7 +2415,7 @@ class _EntryDetailsState extends State<_EntryDetails> {
                 children: tags.map((tag) => _TagChip(label: tag)).toList(),
               ),
             ],
-            const Spacer(),
+            const SizedBox(height: 20),
             if (widget.section == _VaultSection.trash)
               Row(
                 children: [
@@ -2658,12 +2521,13 @@ class _TagChip extends StatelessWidget {
 }
 
 class _EmptyList extends StatelessWidget {
-  const _EmptyList({required this.section});
+  const _EmptyList({required this.section, required this.searching});
   final _VaultSection section;
+  final bool searching;
 
   @override
   Widget build(BuildContext context) {
-    final text = switch (section) {
+    final text = searching ? 'Ninguna entrada coincide con la búsqueda.' : switch (section) {
       _VaultSection.all => 'Tu primera clave empieza aquí.',
       _VaultSection.favorites =>
         'Marca una entrada con la estrella para verla aquí.',
