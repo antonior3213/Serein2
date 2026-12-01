@@ -25,13 +25,22 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.security.KeyStore
-import java.util.UUID
+import java.security.DigestInputStream
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.Executors
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class MainActivity : FlutterFragmentActivity() {
+class AutofillActivity : MainActivity()
+
+open class MainActivity : FlutterFragmentActivity() {
+    companion object {
+        private val documentIO = Executors.newSingleThreadExecutor()
+    }
     private val channelName = "serein/file_dialogs"
     private val securityChannelName = "serein/security"
     private val preferencesName = "serein_selected_documents"
@@ -40,11 +49,13 @@ class MainActivity : FlutterFragmentActivity() {
     private val biometricKeyAlias = "serein_biometric_unlock_key"
     private var pendingResult: MethodChannel.Result? = null
     private var pendingAction: String? = null
+    private var recoveryPath: String? = null
     private var autofillChannel: MethodChannel? = null
     private var pendingAutofill: AutofillRequest? = null
     private val openRequestCode = 41_001
     private val saveRequestCode = 41_002
     private val autofillSettingsRequestCode = 41_003
+    private val recoveryRequestCode = 41_004
     private var pendingAutofillSettingsResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,6 +82,19 @@ class MainActivity : FlutterFragmentActivity() {
                     "openVault" -> launchPicker("openVault", result)
                     "saveVault" -> launchPicker("saveVault", result,
                         call.argument<String>("suggestedName") ?: "mi-boveda.kdbx")
+                    "prepareVault" -> runSafOperation(result) {
+                        prepareVault(requireNotNull(call.argument<String>("path")))
+                    }
+                    "rememberOpened" -> {
+                        val path = requireNotNull(call.argument<String>("path"))
+                        getSharedPreferences(preferencesName, MODE_PRIVATE).edit()
+                            .putString("last_vault_path", path).apply()
+                        result.success(null)
+                    }
+                    "saveRecoveryCopy" -> {
+                        if (pendingResult == null) recoveryPath = call.argument<String>("path")
+                        launchPicker("saveRecoveryCopy", result, "boveda-recuperada.kdbx")
+                    }
                     "commitVaultFile" -> {
                         val path = call.argument<String>("path")
                         if (path == null) {
@@ -198,7 +222,8 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun autofillRequest(source: Intent?): AutofillRequest? {
-        if (source?.getBooleanExtra(SereinAutofillService.EXTRA_AUTOFILL_REQUEST, false) != true) {
+        if (this !is AutofillActivity ||
+            source?.getBooleanExtra(SereinAutofillService.EXTRA_AUTOFILL_REQUEST, false) != true) {
             return null
         }
         return AutofillRequest(
@@ -229,19 +254,18 @@ class MainActivity : FlutterFragmentActivity() {
             result.error("NO_AUTOFILL_REQUEST", "No hay una solicitud de autocompletado activa.", null)
             return
         }
-        if (request.passwordId != null && password == null ||
-            request.usernameId != null && username == null
-        ) {
+        if ((request.passwordId == null || password == null) &&
+            (request.usernameId == null || username == null)) {
             result.error("MISSING_AUTOFILL_VALUE", "Falta un dato para completar el formulario.", null)
             return
         }
         try {
-            val dataset = Dataset.Builder()
-            request.usernameId?.let {
-                dataset.setValue(it, AutofillValue.forText(username.orEmpty()))
+            val dataset = Dataset.Builder(SereinAutofillService.presentation(this))
+            if (username != null) request.usernameId?.let {
+                dataset.setValue(it, AutofillValue.forText(username))
             }
-            request.passwordId?.let {
-                dataset.setValue(it, AutofillValue.forText(password.orEmpty()))
+            if (password != null) request.passwordId?.let {
+                dataset.setValue(it, AutofillValue.forText(password))
             }
             val reply = Intent().putExtra(
                 AutofillManager.EXTRA_AUTHENTICATION_RESULT,
@@ -552,7 +576,11 @@ class MainActivity : FlutterFragmentActivity() {
         try {
             startActivityForResult(
                 intent,
-                if (action == "openVault") openRequestCode else saveRequestCode
+                when (action) {
+                    "openVault" -> openRequestCode
+                    "saveRecoveryCopy" -> recoveryRequestCode
+                    else -> saveRequestCode
+                }
             )
         } catch (_: Exception) {
             pendingResult = null
@@ -573,6 +601,7 @@ class MainActivity : FlutterFragmentActivity() {
         val action = when (requestCode) {
             openRequestCode -> "openVault"
             saveRequestCode -> "saveVault"
+            recoveryRequestCode -> "saveRecoveryCopy"
             else -> return
         }
         finishSelection(resultCode, data, action)
@@ -583,20 +612,31 @@ class MainActivity : FlutterFragmentActivity() {
         if (pendingAction != action) return
         pendingResult = null
         pendingAction = null
+        val recovery = recoveryPath
+        recoveryPath = null
         val uri = data?.data
         if (resultCode != RESULT_OK || uri == null) {
             result.success(null)
             return
         }
 
-        try {
+        runSafOperation(result) {
             rememberDocumentPermission(uri, data.flags)
-            val privateFile = newPrivateVaultFile(uri)
-            if (action == "openVault") copyFromDocument(uri, privateFile)
-            rememberDocument(privateFile, uri)
-            result.success(privateFile.absolutePath)
-        } catch (_: Exception) {
-            result.error("VAULT_FILE_UNAVAILABLE", "No se pudo leer o guardar el archivo elegido.", null)
+            if (action == "saveRecoveryCopy") {
+                val (file, originalUri) = selectedDocument(requireNotNull(recovery))
+                require(uri != originalUri && documentDigest(uri) == emptyDigest())
+                val digest = file.inputStream().use(::digest)
+                writeDocument(file, uri, digest)
+                true
+            } else {
+                val privateFile = privateVaultFile(uri)
+                if (action == "saveVault") {
+                    require(!privateFile.exists() && documentDigest(uri) == emptyDigest())
+                    setBaseline(privateFile, emptyDigest())
+                }
+                rememberDocument(privateFile, uri)
+                privateFile.absolutePath
+            }
         }
     }
 
@@ -612,19 +652,51 @@ class MainActivity : FlutterFragmentActivity() {
         if (!exists() && !mkdirs()) throw IllegalStateException("No se pudo preparar el espacio privado.")
     }
 
-    private fun newPrivateVaultFile(uri: Uri): File {
+    private fun privateVaultFile(uri: Uri): File {
+        val prefs = getSharedPreferences(preferencesName, MODE_PRIVATE)
+        // Keep paths stored in biometric credentials from older installations valid.
+        val previous = prefs.getString("working:$uri", null) ?: prefs.getString("last_vault_path", null)
+        if (previous != null && prefs.getString(previous, null) == uri.toString()) {
+            return selectedDocument(previous).first
+        }
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(uri.toString().toByteArray(Charsets.UTF_8))
             .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
             .take(24)
-        return File(vaultDirectory(), "vault-$digest-${UUID.randomUUID()}.kdbx")
+        return File(vaultDirectory(), "vault-$digest.kdbx")
     }
 
-    private fun copyFromDocument(uri: Uri, destination: File) {
-        val input = contentResolver.openInputStream(uri)
-            ?: throw IllegalStateException("No se pudo leer el archivo elegido.")
-        input.use { source ->
-            FileOutputStream(destination).use { target -> source.copyTo(target) }
+    private fun prepareVault(path: String): Boolean {
+        val (file, uri) = selectedDocument(path)
+        val baseline = getSharedPreferences(preferencesName, MODE_PRIVATE)
+            .getString("base:${file.canonicalPath}", null)
+        val local = if (file.isFile) file.inputStream().use(::digest) else null
+        val pending = local != null && baseline != null && local != baseline
+        val temp = File.createTempFile("import-", ".tmp", vaultDirectory())
+        try {
+            val hash = MessageDigest.getInstance("SHA-256")
+            try {
+                DigestInputStream(requireNotNull(contentResolver.openInputStream(uri)), hash).use { source ->
+                    FileOutputStream(temp).use { target -> source.copyTo(target); target.fd.sync() }
+                }
+            } catch (error: Exception) {
+                if (pending) return true
+                throw error
+            }
+            val external = hex(hash.digest())
+            if (pending && local != external) return true
+            if (local != external) {
+                if (local != null && baseline == null) {
+                    // The old cache format did not record whether an export had failed.
+                    file.copyTo(File("${file.path}.backup-${System.currentTimeMillis() * 1000}.kdbx"))
+                }
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING)
+            }
+            setBaseline(file, external)
+            return false
+        } finally {
+            temp.delete()
         }
     }
 
@@ -632,7 +704,7 @@ class MainActivity : FlutterFragmentActivity() {
         getSharedPreferences(preferencesName, MODE_PRIVATE)
             .edit()
             .putString(file.canonicalPath, uri.toString())
-            .putString("last_vault_path", file.canonicalPath)
+            .putString("working:$uri", file.canonicalPath)
             .apply()
     }
 
@@ -671,36 +743,63 @@ class MainActivity : FlutterFragmentActivity() {
 
     private fun commitPrivateCopy(path: String): Boolean {
         val (file, uri) = selectedDocument(path)
+        val baseline = getSharedPreferences(preferencesName, MODE_PRIVATE)
+            .getString("base:${file.canonicalPath}", null) ?: throw IllegalStateException()
+        val current = documentDigest(uri)
+        val local = file.inputStream().use(::digest)
+        if (current != local) {
+            check(current == baseline)
+            writeDocument(file, uri, local)
+        }
+        setBaseline(file, local)
+        return true
+    }
+
+    private fun setBaseline(file: File, value: String) {
+        check(getSharedPreferences(preferencesName, MODE_PRIVATE).edit()
+            .putString("base:${file.canonicalPath}", value).commit())
+    }
+
+    private fun writeDocument(file: File, uri: Uri, expected: String) {
         val output = contentResolver.openOutputStream(uri, "wt")
             ?: throw IllegalStateException("No se pudo guardar el archivo elegido.")
         output.use { destination ->
             FileInputStream(file).use { source -> source.copyTo(destination) }
         }
-        return true
+        check(documentDigest(uri) == expected)
     }
 
     private fun hashSelectedDocument(path: String): String {
         val (_, uri) = selectedDocument(path)
-        val input = contentResolver.openInputStream(uri)
-            ?: throw IllegalStateException("No se pudo comprobar el archivo elegido.")
-        val digest = MessageDigest.getInstance("SHA-256")
-        input.use { source ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val count = source.read(buffer)
-                if (count < 0) break
-                digest.update(buffer, 0, count)
-            }
-        }
-        return digest.digest()
-            .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+        return documentDigest(uri)
     }
 
+    private fun documentDigest(uri: Uri) =
+        requireNotNull(contentResolver.openInputStream(uri)).use(::digest)
+
+    private fun emptyDigest() = hex(MessageDigest.getInstance("SHA-256").digest())
+
+    private fun digest(input: InputStream): String {
+        val hash = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            hash.update(buffer, 0, count)
+        }
+        return hex(hash.digest())
+    }
+
+    private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
     private fun runSafOperation(result: MethodChannel.Result, operation: () -> Any) {
-        try {
-            result.success(operation())
-        } catch (_: Exception) {
-            result.error("VAULT_FILE_UNAVAILABLE", "No se pudo acceder al archivo elegido.", null)
+        documentIO.execute {
+            try {
+                val value = operation()
+                runOnUiThread { result.success(value) }
+            } catch (_: Exception) {
+                runOnUiThread { result.error("VAULT_FILE_UNAVAILABLE", "No se pudo acceder al documento.", null) }
+            }
         }
     }
 }

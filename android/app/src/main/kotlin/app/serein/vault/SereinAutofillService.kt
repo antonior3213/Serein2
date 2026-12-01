@@ -2,7 +2,10 @@ package app.serein.vault
 
 import android.app.PendingIntent
 import android.app.assist.AssistStructure
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.CancellationSignal
 import android.service.autofill.AutofillService
 import android.service.autofill.Dataset
@@ -46,15 +49,29 @@ class SereinAutofillService : AutofillService() {
             return
         }
 
-        val domain = fields.firstNotNullOfOrNull { it.webDomain }
-        val launch = Intent(this, MainActivity::class.java).apply {
+        val domains = fields.map { it.webDomain }.distinct()
+        if (domains.size != 1) {
+            callback.onSuccess(null)
+            return
+        }
+        val browser = packageManager.resolveActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid"))
+                .addCategory(Intent.CATEGORY_BROWSABLE),
+            PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_RESOLVED_FILTER
+        )
+        val isBrowser = browser?.activityInfo?.packageName == packageName &&
+            browser.filter?.countDataAuthorities() == 0
+        val domain = if (isBrowser) domains.single() else null
+        if (isBrowser && domain.isNullOrBlank()) {
+            callback.onSuccess(null)
+            return
+        }
+        val launch = Intent(this, AutofillActivity::class.java).apply {
             putExtra(EXTRA_AUTOFILL_REQUEST, true)
             putExtra(EXTRA_TARGET_PACKAGE, packageName)
             putExtra(EXTRA_TARGET_DOMAIN, domain.orEmpty())
             password?.id?.let { putExtra(EXTRA_PASSWORD_ID, it) }
             username?.id?.let { putExtra(EXTRA_USERNAME_ID, it) }
-            putExtras(android.os.Bundle.EMPTY)
-            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         val authentication = PendingIntent.getActivity(
@@ -64,9 +81,11 @@ class SereinAutofillService : AutofillService() {
             flags
         )
 
-        val presentation = RemoteViews(this.packageName, android.R.layout.simple_list_item_1)
-        presentation.setTextViewText(android.R.id.text1, "Desbloquear Serein")
-        val lockedDataset = Dataset.Builder(presentation)
+        val lockedDataset = Dataset.Builder(presentation(this))
+            .apply {
+                username?.let { setValue(it.id, null) }
+                password?.let { setValue(it.id, null) }
+            }
             .setAuthentication(authentication.intentSender)
             .build()
 
@@ -91,17 +110,18 @@ class SereinAutofillService : AutofillService() {
         fields: MutableList<FieldCandidate>
     ) {
         for (windowIndex in 0 until structure.windowNodeCount) {
-            visit(structure.getWindowNodeAt(windowIndex).rootViewNode, fields)
+            visit(structure.getWindowNodeAt(windowIndex).rootViewNode, fields, null)
         }
     }
 
-    private fun visit(node: AssistStructure.ViewNode, fields: MutableList<FieldCandidate>) {
+    private fun visit(node: AssistStructure.ViewNode, fields: MutableList<FieldCandidate>, parentDomain: String?) {
+        val domain = node.webDomain ?: parentDomain
         val id = node.autofillId
         val type = classify(node)
         if (id != null && type != null && node.autofillType == View.AUTOFILL_TYPE_TEXT) {
-            fields.add(FieldCandidate(id, type, node.webDomain))
+            fields.add(FieldCandidate(id, type, domain))
         }
-        for (index in 0 until node.childCount) visit(node.getChildAt(index), fields)
+        for (index in 0 until node.childCount) visit(node.getChildAt(index), fields, domain)
     }
 
     private fun classify(node: AssistStructure.ViewNode): FieldKind? {
@@ -132,6 +152,11 @@ class SereinAutofillService : AutofillService() {
     private enum class FieldKind { USERNAME, PASSWORD }
 
     companion object {
+        fun presentation(context: Context) =
+            RemoteViews(context.packageName, android.R.layout.simple_list_item_1).apply {
+                setTextViewText(android.R.id.text1, "Desbloquear Serein")
+            }
+
         const val EXTRA_AUTOFILL_REQUEST = "serein.autofill.request"
         const val EXTRA_TARGET_PACKAGE = "serein.autofill.package"
         const val EXTRA_TARGET_DOMAIN = "serein.autofill.domain"

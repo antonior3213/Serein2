@@ -44,7 +44,8 @@ servicio de autocompletado en los ajustes del teléfono. En formularios de alta
 también puede generar una contraseña aleatoria; esa contraseña se debe guardar
 después como entrada dentro de la bóveda.
 
-Las páginas se relacionan por coincidencia exacta del dominio. Para apps
+En el navegador predeterminado de Android, las páginas se relacionan por
+coincidencia exacta del dominio. Para apps
 Android, añade a la entrada una etiqueta `app:nombre.del.paquete` con el nombre
 de paquete exacto. Lee `FASE_6.md` para configurarlo y probarlo.
 
@@ -57,6 +58,8 @@ y devuelve únicamente la entrada que elijas para el dominio exacto. Lee
 `FASE_7.md` para compilar, instalar el conector y cargar la extensión.
 
 ## Preparar paquetes por plataforma
+
+Para preparar Fedora desde cero, consulta [README_LINUX.md](README_LINUX.md).
 
 - Linux (Fedora): desde la terminal de PyCharm, ejecuta:
 
@@ -74,9 +77,6 @@ y devuelve únicamente la entrada que elijas para el dominio exacto. Lee
   selector de documentos del sistema.
 - macOS: en un Mac con Xcode, ejecuta `tool/build_macos.sh`.
 
-El icono que viene con la plantilla es provisional. Cuando pases el icono
-definitivo, se adaptará a las variantes necesarias de las tres plataformas.
-
 Usa solo datos inventados para probar esta fase. La contraseña maestra de cada
 bóveda nueva debe tener al menos 12 caracteres. El guardado usa Argon2id y el
 cifrado AES-256 de KDBX, probado en la Fase 0.
@@ -92,8 +92,8 @@ y debe probarse solo con bóvedas ficticias y copias cifradas.
 La sección **Personalización** permite cambiar el modo claro/oscuro, la paleta,
 la tipografía y la forma de los botones. Muestra una vista previa y permite
 restaurar el aspecto inicial. Los ajustes se guardan localmente en el dispositivo.
-Lee `FASE_8.md` para probarla. Guardar varias configuraciones con nombre como
-temas queda apuntado para más adelante y no se incluye todavía.
+Puedes introducir un color hexadecimal y guardar, aplicar o eliminar temas con
+nombre. Los temas se conservan en cada dispositivo.
 
 La Fase 7 ya añade el autocompletado del navegador en Linux; lee `FASE_7.md`.
 
@@ -105,8 +105,10 @@ La Fase 7 ya añade el autocompletado del navegador en Linux; lee `FASE_7.md`.
 - Dart no garantiza que las cadenas secretas puedan borrarse físicamente de la
   memoria. La app limpia los campos de edición al cerrarlos, pero esto es una
   medida de mejor esfuerzo, no una garantía de borrado seguro.
-- Cada guardado conserva una copia cifrada junto al archivo. Las copias no se
-  rotan todavía; vigila el espacio disponible.
+- Cada actualización conserva una copia cifrada de la versión anterior. Serein
+  mantiene las diez más recientes junto a la bóveda de trabajo. En Android,
+  si falla la exportación al documento elegido, puedes reintentar o guardar
+  la copia privada cifrada en otro archivo.
 - La biblioteca KDBX es una candidata pequeña y no auditada externamente.
   Mantén una copia recuperable y no confíes aún en la app con tus credenciales
   reales.

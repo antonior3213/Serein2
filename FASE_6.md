@@ -12,7 +12,10 @@ pide la contraseña maestra o la huella si estaba activada. Después muestra
 solo entradas cuyo dominio coincide exactamente con el de la página. Para una
 app Android, añade a la entrada una etiqueta `app:nombre.del.paquete`; el valor
 debe ser el nombre de paquete exacto de esa app. Para una web, la entrada debe
-tener la URL del dominio correspondiente.
+tener la URL del dominio correspondiente. Serein usa el dominio que comunica
+el navegador predeterminado de Android. En las demás aplicaciones usa la
+etiqueta de paquete. Si los campos anuncian dominios distintos, se omite el
+formulario.
 
 En un formulario con campo de contraseña puedes elegir **Generar contraseña
 nueva**. La genera Serein localmente con el generador seguro existente. El

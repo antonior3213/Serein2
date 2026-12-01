@@ -38,12 +38,14 @@ async function startFill() {
       button.disabled = false;
       return;
     }
-    await api.scripting.executeScript({
+    const filled = await api.scripting.executeScript({
       target: { tabId: tab.id },
       func: fillForm,
-      args: [token, response.username ?? null, response.password ?? null],
+      args: [token, form.origin, response.username ?? null, response.password ?? null],
     });
-    statusLine.textContent = "Formulario completado.";
+    statusLine.textContent = filled?.[0]?.result > 0
+      ? "Formulario completado."
+      : "El formulario ha cambiado. Vuelve a seleccionar la entrada.";
   } catch (error) {
     statusLine.textContent = error instanceof Error
       ? error.message
@@ -90,29 +92,29 @@ function inspectForm(token) {
   const usernames = [...form.querySelectorAll(usernameSelector)].filter(visible);
   const username = active && usernames.includes(active) ? active : usernames[0];
   if (!username && !password) return null;
-  document.querySelectorAll("[data-serein-autofill-token]").forEach((element) => {
-    element.removeAttribute("data-serein-autofill-token");
-    element.removeAttribute("data-serein-autofill-kind");
-  });
-  username?.setAttribute("data-serein-autofill-token", token);
-  username?.setAttribute("data-serein-autofill-kind", "username");
-  password?.setAttribute("data-serein-autofill-token", token);
-  password?.setAttribute("data-serein-autofill-kind", "password");
+  // Both injections run in the extension's isolated world for this document.
+  globalThis.sereinPendingForm = { token, username, password, form };
   return {
     domain: location.hostname.toLowerCase(),
+    origin: location.origin,
     hasUsername: !!username,
     hasPassword: !!password,
   };
 }
 
-function fillForm(token, username, password) {
-  const targets = [...document.querySelectorAll("[data-serein-autofill-token]")]
-    .filter((element) => element.getAttribute("data-serein-autofill-token") === token);
+function fillForm(token, origin, username, password) {
+  const pending = globalThis.sereinPendingForm;
+  if (!pending || pending.token !== token || location.origin !== origin) return 0;
+  delete globalThis.sereinPendingForm;
   let count = 0;
-  for (const element of targets) {
-    const kind = element.getAttribute("data-serein-autofill-kind");
-    const value = kind === "username" ? username : password;
-    if (value === null || !(element instanceof HTMLInputElement)) continue;
+  for (const [element, value, secret] of [
+    [pending.username, username, false], [pending.password, password, true],
+  ]) {
+    if (value === null || !(element instanceof HTMLInputElement) ||
+        element.ownerDocument !== document || !element.isConnected ||
+        (element.form ?? document) !== pending.form || element.disabled ||
+        element.readOnly || !element.getClientRects().length ||
+        (element.type === "password") !== secret) continue;
     const setter = Object.getOwnPropertyDescriptor(
       HTMLInputElement.prototype,
       "value",
@@ -120,8 +122,6 @@ function fillForm(token, username, password) {
     setter?.call(element, value);
     element.dispatchEvent(new Event("input", { bubbles: true }));
     element.dispatchEvent(new Event("change", { bubbles: true }));
-    element.removeAttribute("data-serein-autofill-token");
-    element.removeAttribute("data-serein-autofill-kind");
     count++;
   }
   return count;

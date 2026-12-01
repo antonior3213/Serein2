@@ -8,6 +8,20 @@ class FileDialogs {
   static Future<String?> openVault() =>
       _channel.invokeMethod<String>('openVault');
 
+  static Future<bool> prepareVault(String path) async =>
+      await _channel.invokeMethod<bool>('prepareVault', {'path': path}) ?? false;
+
+  static Future<void> rememberOpened(String path) async {
+    try {
+      await _channel.invokeMethod<void>('rememberOpened', {'path': path});
+    } on PlatformException {
+      // The vault is open even if the shortcut for the next request fails.
+    }
+  }
+
+  static Future<bool> saveRecoveryCopy(String path) async =>
+      await _channel.invokeMethod<bool>('saveRecoveryCopy', {'path': path}) ?? false;
+
   static Future<String?> saveVault() => _channel.invokeMethod<String>(
         'saveVault',
         const {'suggestedName': 'mi-boveda.kdbx'},
