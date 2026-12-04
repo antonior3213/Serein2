@@ -9,6 +9,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.view.WindowManager
+import android.view.Gravity
 import android.view.autofill.AutofillId
 import android.view.autofill.AutofillValue
 import android.view.autofill.AutofillManager
@@ -35,7 +36,17 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class AutofillActivity : MainActivity()
+class AutofillActivity : MainActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val metrics = resources.displayMetrics
+        window.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        window.setLayout(
+            minOf(metrics.widthPixels, (480 * metrics.density).toInt()),
+            (metrics.heightPixels * 0.65f).toInt()
+        )
+    }
+}
 
 open class MainActivity : FlutterFragmentActivity() {
     companion object {
@@ -627,6 +638,7 @@ open class MainActivity : FlutterFragmentActivity() {
                 require(uri != originalUri && documentDigest(uri) == emptyDigest())
                 val digest = file.inputStream().use(::digest)
                 writeDocument(file, uri, digest)
+                setBaseline(file, digest)
                 true
             } else {
                 val privateFile = privateVaultFile(uri)

@@ -49,8 +49,8 @@ class SereinAutofillService : AutofillService() {
             return
         }
 
-        val domains = fields.map { it.webDomain }.distinct()
-        if (domains.size != 1) {
+        val domains = fields.mapNotNull { it.webDomain?.takeIf(String::isNotBlank) }.distinct()
+        if (domains.size > 1) {
             callback.onSuccess(null)
             return
         }
@@ -61,7 +61,7 @@ class SereinAutofillService : AutofillService() {
         )
         val isBrowser = browser?.activityInfo?.packageName == packageName &&
             browser.filter?.countDataAuthorities() == 0
-        val domain = if (isBrowser) domains.single() else null
+        val domain = domains.singleOrNull()
         if (isBrowser && domain.isNullOrBlank()) {
             callback.onSuccess(null)
             return
@@ -139,6 +139,12 @@ class SereinAutofillService : AutofillService() {
                 variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD -> FieldKind.PASSWORD
             inputClass == InputType.TYPE_CLASS_TEXT && variation in USERNAME_VARIATIONS ->
                 FieldKind.USERNAME
+            inputClass == InputType.TYPE_CLASS_TEXT &&
+                listOfNotNull(node.idEntry, node.hint).any {
+                    val name = it.lowercase()
+                    name.contains("username") || name.contains("user_name") ||
+                        name.contains("email") || name.contains("correo")
+                } -> FieldKind.USERNAME
             else -> null
         }
     }

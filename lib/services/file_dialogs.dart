@@ -15,7 +15,7 @@ class FileDialogs {
     try {
       await _channel.invokeMethod<void>('rememberOpened', {'path': path});
     } on PlatformException {
-      // The vault is open even if the shortcut for the next request fails.
+      // Remembering the shortcut is optional.
     }
   }
 

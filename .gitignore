@@ -27,3 +27,4 @@ android/local.properties
 *.aab
 .venv/
 !releases/*.apk
+!apk/*.apk

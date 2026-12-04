@@ -626,6 +626,9 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
       return entryHost == webHost;
     }).toList(growable: false);
 
+    final otherEntries = _repository.entries
+        .where((entry) => !matchingEntries.contains(entry))
+        .toList(growable: false);
     final selection = await showDialog<_AutofillSelection>(
       context: context,
       barrierDismissible: false,
@@ -634,7 +637,8 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
             ? request.targetDomain
             : request.targetPackage,
         hasPasswordField: request.hasPasswordField,
-        entries: matchingEntries,
+        entries: [...matchingEntries, ...otherEntries],
+        matchingCount: matchingEntries.length,
         repository: _repository,
       ),
     );
@@ -866,6 +870,39 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    if (_autofillRequest?.lastVaultPath?.isNotEmpty == true) {
+      return Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.lock_outline_rounded, size: 36),
+                const SizedBox(height: 12),
+                Text('Contraseñas de Serein',
+                    style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 8),
+                const Text('Desbloquea tu bóveda para elegir una cuenta.',
+                    textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                if (_busy)
+                  const CircularProgressIndicator()
+                else
+                  FilledButton.tonal(
+                    onPressed: () => unawaited(_unlockVaultForAutofill()),
+                    child: const Text('Desbloquear'),
+                  ),
+                TextButton(
+                  onPressed: () => unawaited(AutofillBridge.cancel()),
+                  child: const Text('Cancelar'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     if (_repository.isOpen) {
       return VaultWorkspace(
         repository: _repository,
@@ -3014,17 +3051,24 @@ class _AutofillPickerDialog extends StatelessWidget {
     required this.hasPasswordField,
     required this.entries,
     required this.repository,
+    this.matchingCount,
   });
 
   final String target;
   final bool hasPasswordField;
   final List<KdbxEntry> entries;
   final VaultRepository repository;
+  final int? matchingCount;
 
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Elegir credencial'),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+      title: const Row(children: [
+        Icon(Icons.password_rounded),
+        SizedBox(width: 12),
+        Expanded(child: Text('Contraseñas de Serein')),
+      ]),
       content: SizedBox(
         width: 420,
         child: SingleChildScrollView(
@@ -3032,7 +3076,7 @@ class _AutofillPickerDialog extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Solicitud de autocompletado para $target'),
+              Text('Elige una cuenta para $target'),
               const SizedBox(height: 12),
               if (entries.isEmpty)
                 const Padding(
@@ -3042,15 +3086,24 @@ class _AutofillPickerDialog extends StatelessWidget {
                     'añade a la entrada la etiqueta exacta app:nombre.del.paquete.',
                   ),
                 ),
-              for (final entry in entries)
+              for (var index = 0; index < entries.length; index++) ...[
+                if (matchingCount != null && index == 0 && matchingCount! > 0)
+                  Text('Sugeridas', style: Theme.of(context).textTheme.labelLarge),
+                if (matchingCount != null && index == matchingCount)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Text('Todas las contraseñas',
+                        style: Theme.of(context).textTheme.labelLarge),
+                  ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.key_rounded),
-                  title: Text(repository.field(entry, 'Title')),
-                  subtitle: Text(repository.field(entry, 'UserName')),
+                  leading: const CircleAvatar(child: Icon(Icons.key_rounded)),
+                  title: Text(repository.field(entries[index], 'Title')),
+                  subtitle: Text(repository.field(entries[index], 'UserName')),
                   onTap: () => Navigator.of(context)
-                      .pop(_AutofillSelection.entry(entry)),
+                      .pop(_AutofillSelection.entry(entries[index])),
                 ),
+              ],
               if (hasPasswordField) ...[
                 if (entries.isNotEmpty) const Divider(height: 16),
                 ListTile(
